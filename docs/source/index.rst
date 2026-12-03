@@ -14,6 +14,7 @@ Table of Contents
    guide/quickstart
    guide/manipulating_input_files
    guide/retrieving_output_files
+   guide/systematic_analysis
    guide/examples
 
 .. toctree::

@@ -1,4 +1,4 @@
-palspal
+PALSpal
 =======
 
 Python wrapper for analyses in PALSfit3
@@ -8,14 +8,14 @@ Python wrapper for analyses in PALSfit3
    :width: 300
    :align: center
 
-palspal is a Python package that provides an object-oriented approach to
+PALSpal is a Python package that provides an object-oriented approach to
 interacting with and manipulating input and output to the PALSfit3 software.
 
 
 Features
 --------
 
-palspal can:
+PALSpal can:
 
 * Read and write the ResolutionFit (``.rfc``) and PositronFit (``.pfc``)
   input files.
@@ -27,7 +27,7 @@ palspal can:
 Installation
 ------------
 
-palspal can be installed using:
+PALSpal can be installed using:
 
 * conda: ``conda install -c conda-forge package-not-yet-available``
 * pip: ``python -m pip install package-not-yet-available``
@@ -36,13 +36,13 @@ Alternatively, users can install the latest version from GitHub directly:
 
 .. code-block:: bash
 
-   python -m pip install git+https://github.com/bctapia/palspal.git
+   python -m pip install git+https://github.com/SmithLabMIT/palspal.git
 
 or by downloading the source code:
 
 .. code-block:: bash
 
-   git clone https://github.com/bctapia/palspal.git
+   git clone https://github.com/SmithLabMIT/palspal.git
    cd palspal
    python -m pip install .
 
@@ -54,7 +54,7 @@ editable mode by replacing ``python -m pip install .`` with
 Example
 -------
 
-To motivate the benefits of palspal, we provide the following example. Here, a
+To motivate the benefits of PALSpal, we provide the following example. Here, a
 sensitivity analysis of the effect of source correction on the output lifetimes
 is computed by running PALSfit3 with a source correction from 0% to 20% in 0.5%
 increments.

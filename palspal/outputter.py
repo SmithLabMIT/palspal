@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from networkx import constraint
+
 class RFCOutFile:
     """Provides an OOP approach to the parameters within an .out file from a ResolutionFit (.rfc) run in PALSfit3
     A file can be read in with RFCOutFile.read()
@@ -10,7 +12,7 @@ class RFCOutFile:
         comment
         in_file
         dataset
-        time_scale
+        timescale
         area_range
         fit_range
         init_fwhm
@@ -123,10 +125,10 @@ class RFCOutFile:
         in_t0 = False
 
         for raw in lines:
-            line = raw.rstrip("\n")
+            line = raw.rstrip("\n").lower()
 
             # Enter final results section
-            if "F I N A L  R E S U L T S" in line:
+            if "F I N A L  R E S U L T S".lower() in line:
                 in_final = True
                 continue
 
@@ -258,71 +260,53 @@ class PFCOutFile:
         self._raw_lines = []
 
         # Block 2 data (Spectrum)
-        self.spectrum_path = None
-        self.spectrum_label = None
+        self.spectrum_path = None  # TODO
         self.timescale = None
-
-        # Block 3 data (CHANNEL RANGES. TIME SCALE. TIME-ZERO)
         self.area = None
         self.fit = None
-        self.timescale = None
-
-        # Block 4 data (RESOLUTION FUNCTION)
         self.res_fwhm = None
         self.res_intensity = None
         self.res_shift = None
-
-
-        # TODO: add initial parameters
-
-
-        # Before source correction
-        self.no_corr_converged = None
+        self.init_timezero = None
+        self.timezero_constraint = None
+        self.init_lt = []
+        self.lt_constraint = []
+        self.init_ln_broadening = []
+        self.ln_constraint = []
         self.no_corr_iterations = None
-        self.no_corr_chi_square = None
+        self.no_corr_converged = None
+        self.no_corr_chi2 = None
         self.no_corr_dof = None
-        self.no_corr_reduced_chi2 = None
-        self.no_corr_reduced_chi2_std = None
-
-        self.no_corr_lt = None  # TODO
-        self.no_corr_lt_std = None  # TODO
-        self.no_corr_int = None
-        self.no_corr_int_std = None
-
-        self.no_corr_bg = None  # TODO
-        self.no_corr_bg_std = None  # TODO
-        self.no_corr_timezero = None  # TODO
-        self.no_corr_timezero_std = None  # TODO
-
-        self.no_corr_total_area_fit = None  # TODO
-        self.no_corr_total_area_table = None  # TODO
-
-        # Source Correction
-        self.source_lifetime = None  # TODO
-        self.source_intensity = None  # TODO
-        self.source_total = None  # TODO
-
-        # After source correction / Final results
-        self.converged = None  # TODO
-        self.iterations = None  # TODO
-        self.chi2 = None  # TODO
-        self.dof = None  # TODO
-        self.reduced_chi2 = None  # TODO
-        self.reduced_chi2_std = None  # TODO
-        self.lt = None  # TODO
-        self.lt_std = None  # TODO
-        self.sigma = None  # TODO
-        self.sigma_std = None  # TODO
-        self.int = None # TODO
-        self.int_std = None  # TODO
-        self.mean_lt = None  # TODO
-        self.mean_lt_std = None  # TODO
-        self.bg = None  # TODO
-        self.bg_std = None  # TODO
-        self.timezero = None  # TODO
-        self.timezero_std = None  # TODO
-        self.total_area_fit = None  # TODO
-        self.total_area_table = None  # TODO
+        self.no_corr_lt = None
+        self.no_corr_intensity = None
+        self.no_corr_bg = None
+        self.no_corr_timezero = None
+        self.no_corr_total_area_fit = None
+        self.no_corr_total_area_table = None
+        self.source_lt = None
+        self.source_intensity = None
+        self.source_total = None
+        self.converged = None
+        self.iterations = None
+        self.chi2 = None
+        self.dof = None
+        self.reduced_chi2 = None
+        self.reduced_chi2_std = None
+        self.significance = None
+        self.lt = None
+        self.lt_std = None
+        self.ln_broadening = None
+        self.ln_broadening_std = None
+        self.intensity = None
+        self.intensity_std = None
+        self.mean_lt = None
+        self.mean_lt_std = None
+        self.bg = None
+        self.bg_std = None
+        self.timezero = None
+        self.timezero_std = None
+        self.total_area_fit = None
+        self.total_area_table = None
 
     @classmethod
     def read(cls, file_in):
@@ -377,26 +361,26 @@ class PFCOutFile:
             return key in s
 
         for raw in lines:
-            line = raw.rstrip("\n")
+            line = raw.rstrip("\n").lower()
 
             # -------------------------
             # Global / section switches
             # -------------------------
-            if "----------------- I N I T I A L   P A R A M E T E R S ------------------" in line:
+            if "----------------- I N I T I A L   P A R A M E T E R S ------------------".lower() in line:
                 in_initial = True
                 in_no_corr_results = False
                 in_source_corr = False
                 in_final = False
                 continue
 
-            if "----- R E S U L T S  B E F O R E  S O U R C E  C O R R E C T I O N -----" in line:
+            if "----- R E S U L T S  B E F O R E  S O U R C E  C O R R E C T I O N -----".lower() in line:
                 in_initial = False
                 in_no_corr_results = True
                 in_source_corr = False
                 in_final = False
                 continue
 
-            if "------------------- S O U R C E  C O R R E C T I O N -------------------" in line:
+            if "------------------- S O U R C E  C O R R E C T I O N -------------------".lower() in line:
                 in_initial = False
                 in_no_corr_results = False
                 in_source_corr = True
@@ -404,21 +388,21 @@ class PFCOutFile:
                 continue
 
             # explicit "no source correction" banner (means: there is no before-corr results block)
-            if "N O  S O U R C E  C O R R E C T I O N" in line:
+            if "N O  S O U R C E  C O R R E C T I O N".lower() in line:
                 in_initial = False
                 in_no_corr_results = False
                 in_source_corr = False
-                no_source_corr = True 
+                no_source_corr = True
                 continue
 
-            if "####################### F I N A L  R E S U L T S #######################" in line:
+            if "####################### F I N A L  R E S U L T S #######################".lower() in line:
                 in_initial = False
                 in_no_corr_results = False
                 in_source_corr = False
                 in_final = True
                 continue
 
-            if "######################### P O S I T R O N F I T ########################" in line:
+            if "######################### P O S I T R O N F I T ########################".lower() in line:
                 in_initial = False
                 in_no_corr_results = False
                 in_source_corr = False
@@ -428,39 +412,35 @@ class PFCOutFile:
             # -------------------------
             # Parse "header-ish" values
             # -------------------------
-            if has(line, "TIME SCALE") and ":" in line:
+            if has(line, "time scale"):
                 vals = self._floats_in_line(line)
-                #if vals:
                 self.timescale = float(vals[0])
                 continue
 
-            if has(line, "AREA RANGE") and "STARTS IN CH" in line and "ENDS IN CH" in line:
+            if has(line, "area range") and "starts in ch" in line and "end in ch" in line:
                 vals = self._floats_in_line(line)
-                #if len(vals) >= 2:
                 self.area = [int(vals[0]), int(vals[1])]
                 continue
 
-            if has(line, "FIT RANGE") and "STARTS IN CH" in line and "ENDS IN CH" in line:
+            if has(line, "fit range") and "starts in ch" in line and "ends in ch" in line:
                 vals = self._floats_in_line(line)
-                #if len(vals) >= 2:
                 self.fit = [int(vals[0]), int(vals[1])]
                 continue
 
-            if has(line, "RESOLUTION") and has(line, "FWHM (NS)") and ":" in line:
+
+            # IF PATFIT is used, these will show up in the header
+            if has(line, "resolution") and has(line, "fwhm"):
                 vals = self._floats_in_line(line)
-                #if vals:
                 self.res_fwhm = [float(x) for x in vals]
                 continue
 
-            if has(line, "FUNCTION") and has(line, "INTENSITIES") and ":" in line:
+            if has(line, "function") and has(line, "intensities"):
                 vals = self._floats_in_line(line)
-                #if vals:
-                self.res_int = [float(x) for x in vals]
+                self.res_intensity = [float(x) for x in vals]
                 continue
 
-            if has(line, "SHIFTS (NS)") and ":" in line:
+            if line.strip().startswith("shifts"):
                 vals = self._floats_in_line(line)
-                #if vals:
                 self.res_shift = [float(x) for x in vals]
                 continue
 
@@ -468,85 +448,88 @@ class PFCOutFile:
             # Initial parameters block
             # -------------------------
             if in_initial:
-                if line.strip().startswith("TIME-ZERO"):
+                # PALSfit3 is used, these will show up in the initial parameters block
+                if line.strip().startswith("fwhm"):
                     vals = self._floats_in_line(line)
-                    #if vals:
+                    self.res_fwhm = [float(x) for x in vals]
+                    continue
+
+                if line.strip().startswith("intensities"):
+                    vals = self._floats_in_line(line)
+                    self.res_intensity = [float(x) for x in vals]
+                    continue
+
+                if line.strip().startswith("shifts"):
+                    vals = self._floats_in_line(line)
+                    self.res_shift = [float(x) for x in vals]
+                    continue
+
+                if line.strip().startswith("time-zero"):
+                    vals = self._floats_in_line(line)
                     self.init_timezero = float(vals[0])
-                    # TODO: NEED TO FIX F vs G on end of time-zero
+                    constraint = line.rstrip()[-1:].upper()
+                    self.timezero_constraint = constraint if constraint in ("F", "G") else None
+
+                if line.strip().startswith("lifetimes"):
+                    for match in re.finditer(rf"({self._float_re.pattern})\s*([FG])?", line, re.IGNORECASE):
+                        self.init_lt.append(float(match.group(1)))
+                        constraint = match.group(2)
+                        self.lt_constraint.append(constraint.upper() if constraint else None)
                     continue
 
-                if line.strip().startswith("LIFETIMES"):
-                    vals = self._floats_in_line(line)
-                    #if vals:
-                    self.init_lifetime = [float(x) for x in vals]
-                    continue
-
-                if line.strip().startswith("SIGMA (NS)"):
-                    vals = self._floats_in_line(line)
-                    if vals:
-                        self.init_sigma = [float(x) for x in vals]
+                if line.strip().startswith("sigma"):
+                    for match in re.finditer(rf"({self._float_re.pattern})\s*([FG])?", line, re.IGNORECASE):
+                        self.init_ln_broadening.append(float(match.group(1)))
+                        constraint = match.group(2)
+                        self.ln_constraint.append(constraint.upper() if constraint else None)
                     continue
 
             # -----------------------------------------
             # Results BEFORE source correction (optional)
             # -----------------------------------------
             if in_no_corr_results:
-                if "CONVERGENCE" in line and "ITERATIONS" in line:
+                if "convergence" in line and "iterations" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.no_corr_iterations = int(vals[0])
-                    if "NOT OBTAINED" in line:
+                    if "not obtained" in line:
                         self.no_corr_converged = False
-                    elif "OBTAINED" in line:
+                    elif "obtained" in line:
                         self.no_corr_converged = True
                     continue
 
-                if "CHI-SQUARE" in line and "DEGREES OF FREEDOM" in line:
+                if "chi-square" in line and "degrees of freedom" in line:
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
-                        self.no_corr_chi_square = float(vals[0])
+                        self.no_corr_chi2 = float(vals[0])
                         self.no_corr_dof = int(vals[1])
                     continue
 
-                # (some files may include reduced chi-square before-corr; your first example doesn't)
-                if "REDUCED CHI-SQUARE" in line:
-                    vals = self._floats_in_line(line)
-                    if len(vals) >= 2:
-                        self.no_corr_reduced_chi_square = float(vals[0])
-                        self.no_corr_reduced_chi_square_std = float(vals[1])
-                    continue
-
-                if "LIFETIMES (NS)" in line and ":" in line:
+                if "lifetimes" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.no_corr_lt = [float(x) for x in vals]
                     continue
 
-                if "SIGMA (NS)" in line and ":" in line:
-                    vals = self._floats_in_line(line)
-                    if vals:
-                        self.no_corr_sigma = [float(x) for x in vals]
-                    continue
-
-                if "INTENSITIES" in line and ":" in line:
+                if "intensities" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.no_corr_intensity = [float(x) for x in vals]
                     continue
 
-                if line.strip().startswith("BACKGROUND"):
+                if line.strip().startswith("background"):
                     vals = self._floats_in_line(line)
                     if vals:
-                        self.no_corr_background = float(vals[0])
+                        self.no_corr_bg = float(vals[0])
                     continue
 
-                if line.strip().startswith("TIME-ZERO"):
+                if line.strip().startswith("time-zero"):
                     vals = self._floats_in_line(line)
                     if vals:
                         self.no_corr_timezero = float(vals[0])
                     continue
 
-                if line.strip().startswith("TOTAL AREA"):
+                if line.strip().startswith("total area"):
                     # grabs both FROM FIT and FROM TABLE
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
@@ -558,19 +541,19 @@ class PFCOutFile:
             # Source correction (optional)
             # -------------------------
             if in_source_corr:
-                if "LIFETIMES (NS)" in line and ":" in line:
+                if "lifetimes" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.source_lt = [float(x) for x in vals]
                     continue
 
-                if "INTENSITIES" in line and ":" in line:
+                if "intensities" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.source_intensity = [float(x) for x in vals]
                     continue
 
-                if "TOTAL (%)" in line and ":" in line:
+                if "total" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.source_total = float(vals[0])
@@ -580,110 +563,99 @@ class PFCOutFile:
             # Final results (always)
             # -------------------------
             if in_final:
-                if "CONVERGENCE" in line and "ITERATIONS" in line:
+                if "convergence" in line and "iterations" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.iterations = int(vals[0])
-                    if "NOT OBTAINED" in line:
+                    if "not obtained" in line:
                         self.converged = False
-                    elif "OBTAINED" in line:
+                    elif "obtained" in line:
                         self.converged = True
                     continue
 
-                if "CHI-SQUARE" in line and "DEGREES OF FREEDOM" in line:
+                if "chi-square" in line and "degrees of freedom" in line:
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
                         self.chi2 = float(vals[0])
                         self.dof = int(vals[1])
                     continue
 
-                if "REDUCED CHI-SQUARE" in line:
+                if "reduced chi-square" in line:
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
                         self.reduced_chi2 = float(vals[0])
                         self.reduced_chi2_std = float(vals[1])
                     continue
 
+                if "imperfect model" in line:
+                    vals = self._floats_in_line(line)
+                    if len(vals) >= 1:
+                        self.significance = float(vals[0])
+                    continue
+
                 # lifetimes and lifetime stddevs
-                if "LIFETIMES (NS)" in line and ":" in line:
+                if "lifetimes" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.lt = [float(x) for x in vals]
-                    continue
-
-                if line.strip().startswith("STD DEVIATIONS") and (self.lt is not None) and (self.lt_std is None):
-                    # first "STD DEVIATIONS" after lifetimes can include FIXED
-                    vals = self._stddevs_in_line_allow_fixed(line)
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
                     if vals:
                         self.lt_std = vals
                     continue
 
                 # sigma and sigma stddevs (can be *****)
-                if "SIGMA (NS)" in line and ":" in line:
+                if "sigma" in line:
                     # if sigma line contains stars, floats_in_line may be empty; treat as None
                     vals = self._floats_in_line(line)
-                    self.sigma = [float(x) for x in vals] if vals else None
-                    continue
-
-                if line.strip().startswith("STD DEVIATIONS") and ("sigma" in self.__dict__) and (self.sigma_std is None):
-                    vals = self._stddevs_in_line_allow_fixed(line)
-                    self.sigma_std = vals if vals else None
+                    self.ln_broadening = [float(x) for x in vals] if vals else None
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    if vals:
+                        self.ln_broadening_std = vals
                     continue
 
                 # intensities and intensity stddevs
-                if "INTENSITIES" in line and ":" in line:
+                if "intensities" in line:
                     vals = self._floats_in_line(line)
                     if vals:
-                        self.int = [float(x) for x in vals]
-                    continue
-
-                if line.strip().startswith("STD DEVIATIONS") and (self.int is not None) and (self.int_std is None):
-                    vals = self._stddevs_in_line_allow_fixed(line)
+                        self.intensity = [float(x) for x in vals]
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
                     if vals:
-                        self.int_std = vals
+                        self.intensity_std = vals
+                    
                     continue
 
                 # mean lifetime + std
-                if "MEAN LIFETIME" in line and ":" in line:
+                if "mean lifetime" in line and ":" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.mean_lt = float(vals[0])
-                    continue
-
-                if line.strip().startswith("STD DEVIATION") and ("mean_lifetime" in self.__dict__) and (self.mean_lt_std is None):
-                    vals = self._floats_in_line(line)
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
                     if vals:
-                        self.mean_lt_std = float(vals[0])
+                        self.mean_lt_std = vals
                     continue
 
                 # background + std
-                if line.strip().startswith("BACKGROUND"):
+                if line.strip().startswith("background"):
                     vals = self._floats_in_line(line)
                     if vals:
                         self.bg = float(vals[0])
-                    continue
-
-                if line.strip().startswith("STD DEVIATIONS") and (self.bg is not None) and (self.bg_std is None):
-                    vals = self._floats_in_line(line)
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
                     if vals:
                         self.bg_std = float(vals[0])
                     continue
 
                 # time-zero + std
-                if line.strip().startswith("TIME-ZERO"):
+                if line.strip().startswith("time-zero"):
                     vals = self._floats_in_line(line)
                     if vals:
                         self.timezero = float(vals[0])
-                    continue
-
-                if line.strip().startswith("STD DEVIATIONS") and (self.timezero is not None) and (self.timezero_std is None):
-                    vals = self._floats_in_line(line)
+                    vals = self._stddevs_in_line_allow_fixed(line+1)
                     if vals:
                         self.timezero_std = float(vals[0])
                     continue
 
                 # total area
-                if line.strip().startswith("TOTAL AREA"):
+                if line.strip().startswith("total area"):
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
                         self.total_area_fit = float(vals[0])

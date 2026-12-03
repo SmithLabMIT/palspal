@@ -1,5 +1,5 @@
 palspal.outputter module
-=======================
+========================
 
 .. automodule:: palspal.outputter
    :members:
