@@ -20,22 +20,21 @@ To start using ``palspal.inputter``, it must be imported:
 
    from palspal import inputter
 
-An existing ``.pfc`` file can be read in by creating an instance of the
-``PFCFile`` class:
+Read an existing ``.pfc`` file with ``PFCFile.read()``:
 
 .. code-block:: python
 
-   input_pfc = inputter.PFCFile("path/to/file.pfc")
+   input_pfc = inputter.PFCFile.read("path/to/file.pfc")
 
-Alternatively, a new ``.pfc`` file can be created and then read in:
+Alternatively, create an empty ``PFCFile`` object and configure its settings
+before writing it:
 
 .. code-block:: python
 
-   inputter.PFCFile.write("path/to/file.pfc")
-   input_pfc = inputter.PFCFile("path/to/file.pfc")
+   input_pfc = inputter.PFCFile()
 
-Data within the ``.pfc`` file can be manipulated by using the ``PFCFile``
-class methods. For example, to change the timezero value:
+Change settings through the object's attributes. For example, to change the
+timezero value:
 
 .. code-block:: python
 
@@ -45,8 +44,16 @@ All manipulations are performed in the same units as used in PALSfit3. For
 example, the timezero is in channels. All manipulations that can be performed
 can be found in :ref:`manipulating-input-files`.
 
-After making any manipulations (or none) to the ``.pfc`` file, it can be run
-using the PALSfit3 backend executable:
+After editing, call ``write()`` to save the settings before running the
+PALSfit3 backend executable. Supply a new path to save a separate input file:
+
+.. code-block:: python
+
+   input_pfc.write("path/to/new_file.pfc")
+
+For an object loaded from an existing file, ``input_pfc.write()`` without a
+path saves changes to that file. Writing to a new path updates the object's
+``path``, so the next ``run()`` uses the newly written file:
 
 .. code-block:: python
 
@@ -55,15 +62,10 @@ using the PALSfit3 backend executable:
        out_file="path/to/write/file.out"
    )
 
-Any manipulations made to the ``.pfc`` file can be saved to a new ``.pfc``
-file:
-
-.. code-block:: python
-
-   input_pfc.write("path/to/new_file.pfc")
-
-While writing the file is not required, it can be helpful for future runs or
-for loading the file into PALSfit3 to use the graphical user interface.
+``run()`` uses the input file already on disk and does not save attribute
+changes automatically. An existing file can be run without calling
+``write()`` if you want to use its saved contents without changes. New input
+files must be written before they can be run.
 
 All of these same commands can be used with a ``.rfc`` file by using the
 ``RFCFile`` class instead of the ``PFCFile`` class and swapping the location
@@ -85,15 +87,14 @@ To start using ``palspal.outputter``, it must be imported:
 
    from palspal import outputter
 
-An existing ``.out`` file can be read in by creating an instance of the
-``PFCOutFile`` class:
+Read an existing ``.out`` file with ``PFCOutFile.read()``:
 
 .. code-block:: python
 
-   output_pfc = outputter.PFCOutFile("path/to/file.out")
+   output_pfc = outputter.PFCOutFile.read("path/to/file.out")
 
-Data within the ``.out`` file can be retrieved by using the ``PFCOutFile``
-class methods. For example, to get the timezero value and its standard
+Retrieve parsed output through the object's attributes. For example, to get
+the timezero value and its standard
 deviation:
 
 .. code-block:: python

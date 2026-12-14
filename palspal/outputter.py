@@ -1,46 +1,63 @@
+"""Read PALSfit3 fit results from ``.out`` files.
+
+Use :class:`PFCOutFile` for POSITRONFIT output and :class:`RFCOutFile` for
+RESOLUTIONFIT output. Call ``read(path)`` to load a file, then access the
+parsed result attributes. Field definitions and units are listed in
+:ref:`retrieving-output-files`.
+"""
+
 import re
+from math import isnan
 from pathlib import Path
 
-from networkx import constraint
+#from network import constraint
+
+
+def _output_float(token):
+    return float("nan") if token.startswith("*") else float(token)
+
+
+def _int_or_nan(value):
+    return value if isnan(value) else int(value)
+
 
 class RFCOutFile:
-    """Provides an OOP approach to the parameters within an .out file from a ResolutionFit (.rfc) run in PALSfit3
-    A file can be read in with RFCOutFile.read()
-    The attributes are:
-        excursions
-        job_time
-        comment
-        in_file
-        dataset
-        timescale
-        area_range
-        fit_range
-        init_fwhm
-        init_intensity
-        init_shifts
-        converged
-        iterations
-        chi_square
-        dof
-        reduced_chi_square
-        reduced_chi_square_std
-        res_fwhm
-        res_fwhm_std
-        res_intensity
-        res_intensity_std
-        res_shift
-        res_shift_std
-        lt_lifetime
-        lt_lifetime_std
-        lt_intensity
-        lt_intensity_std
-        background
-        background_std
-        time_zero
-        time_zero_std
-        total_area_fit
-        total_area_table
+    """Read final results from a PALSfit3 RESOLUTIONFIT ``.out`` file.
+
+    Load a file with ``RFCOutFile.read(path)``. The available output attributes
+    and their units are listed in :ref:`retrieving-output-files`.
+
+    Passing ``path`` to the constructor sets the file location without reading
+    it. Result attributes start as ``None`` until populated by ``read()``.
     """
+
+    __slots__ = (
+        "path",
+        "_raw_lines",
+        "converged",
+        "iterations",
+        "chi_square",
+        "dof",
+        "reduced_chi_square",
+        "reduced_chi_square_std",
+        "res_fwhm",
+        "res_fwhm_std",
+        "res_intensity",
+        "res_intensity_std",
+        "res_shift",
+        "res_shift_std",
+        "lt_lifetime",
+        "lt_lifetime_std",
+        "lt_intensity",
+        "lt_intensity_std",
+        "background",
+        "background_std",
+        "time_zero",
+        "time_zero_std",
+        "total_area_fit",
+        "total_area_table",
+    )
+
     def __init__(self, path=None):
         self.path = Path(path) if path else None
         self._raw_lines = []
@@ -79,6 +96,14 @@ class RFCOutFile:
 
     @classmethod
     def read(cls, file_in):
+        """Load a RESOLUTIONFIT output file and return its parsed results.
+
+        Args:
+            file_in (str or pathlib.Path): Path to the PALSfit3 ``.out`` file.
+
+        Returns:
+            RFCOutFile: A new object containing the available fit results.
+        """
         obj = cls(file_in)
         file_in = Path(file_in)
 
@@ -90,28 +115,26 @@ class RFCOutFile:
 
     # -------- helpers --------
     _float_re = re.compile(r"[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?")
+    _value_re = re.compile(rf"{_float_re.pattern}|\*+")
 
     @classmethod
     def _floats_in_line(cls, s):
-        return [float(x) for x in cls._float_re.findall(s)]
+        return [_output_float(x) for x in cls._value_re.findall(s)]
 
     @classmethod
     def _stddevs_in_line_allow_fixed(cls, s):
         """
-        Returns list containing floats and None for 'FIXED'.
-        Assumes tokens after ':' are either 'FIXED' or numbers.
+        Return numbers, NaN for asterisks, and None for 'FIXED', in order.
         """
         if ":" in s:
             s = s.split(":", 1)[1]
-        toks = s.strip().split()
+        toks = re.findall(rf"FIXED|{cls._value_re.pattern}", s, re.IGNORECASE)
         out = []
         for t in toks:
             if t.upper().startswith("FIXED"):
                 out.append(None)
             else:
-                m = cls._float_re.fullmatch(t)
-                if m:
-                    out.append(float(t))
+                out.append(_output_float(t))
         return out
 
     # -------- parser --------
@@ -123,6 +146,7 @@ class RFCOutFile:
         in_lt = False
         in_bg = False
         in_t0 = False
+        std_target = None
 
         for raw in lines:
             line = raw.rstrip("\n").lower()
@@ -137,11 +161,11 @@ class RFCOutFile:
                 continue
 
             # ---- global stats ----
-            if "CONVERGENCE" in line and "ITERATIONS" in line:
+            if "CONVERGENCE".lower() in line and "ITERATIONS".lower() in line:
                 # Extract iteration count
                 vals = self._floats_in_line(line)
                 if vals:
-                    self.iterations = int(vals[0])
+                    self.iterations = _int_or_nan(vals[0])
                 # Determine convergence status
                 if "NOT OBTAINED" in line:
                     self.converged = False
@@ -150,14 +174,14 @@ class RFCOutFile:
                 continue
 
 
-            if "CHI-SQUARE" in line and "DEGREES OF FREEDOM" in line:
+            if "CHI-SQUARE".lower() in line and "DEGREES OF FREEDOM".lower() in line:
                 vals = self._floats_in_line(line)
                 if len(vals) >= 2:
                     self.chi_square = float(vals[0])
-                    self.dof = int(vals[1])
+                    self.dof = _int_or_nan(vals[1])
                 continue
 
-            if "REDUCED CHI-SQUARE" in line:
+            if "REDUCED CHI-SQUARE".lower() in line:
                 vals = self._floats_in_line(line)
                 if len(vals) >= 2:
                     self.reduced_chi_square = float(vals[0])
@@ -165,19 +189,19 @@ class RFCOutFile:
                 continue
 
             # ---- section toggles ----
-            if line.strip().startswith("RESOLUTION FUNCTION:"):
+            if line.strip().startswith("RESOLUTION FUNCTION:".lower()):
                 in_res, in_lt, in_bg, in_t0 = True, False, False, False
                 continue
 
-            if line.strip().startswith("LIFETIME COMPONENTS:"):
+            if line.strip().startswith("LIFETIME COMPONENTS:".lower()):
                 in_res, in_lt, in_bg, in_t0 = False, True, False, False
                 continue
 
-            if line.strip().startswith("BACKGROUND:"):
+            if line.strip().startswith("BACKGROUND:".lower()):
                 in_res, in_lt, in_bg, in_t0 = False, False, True, False
                 continue
 
-            if line.strip().startswith("TIME-ZERO"):
+            if line.strip().startswith("TIME-ZERO".lower()):
                 in_res, in_lt, in_bg, in_t0 = False, False, False, True
                 # Note: the time-zero value is on the same line after ':'
                 vals = self._floats_in_line(line)
@@ -187,50 +211,48 @@ class RFCOutFile:
 
             # ---- parse inside RESOLUTION ----
             if in_res:
-                if "FWHM (NS)" in line and ":" in line:
+                if "FWHM (NS)".lower() in line and ":" in line:
                     self.res_fwhm = self._floats_in_line(line)
+                    std_target = "res_fwhm_std"
                     continue
-                if "INTENSITIES (%)" in line and ":" in line:
+                if "INTENSITIES (%)".lower() in line and ":" in line:
                     self.res_intensity = self._floats_in_line(line)
+                    std_target = "res_intensity_std"
                     continue
-                if "SHIFTS (NS)" in line and ":" in line:
+                if "SHIFTS (NS)".lower() in line and ":" in line:
                     self.res_shift = self._floats_in_line(line)
+                    std_target = "res_shift_std"
                     continue
-                if "STD DEVIATIONS" in line and ":" in line:
-                    # Which std dev line is it? Use what was last set but simplest:
-                    # If res_fwhm exists and res_fwhm_std not yet set -> assign there, else if shift std not yet set -> assign there.
-                    stds = self._stddevs_in_line_allow_fixed(line)
-                    if self.res_fwhm is not None and self.res_fwhm_std is None:
-                        self.res_fwhm_std = stds
-                    elif self.res_shift is not None and self.res_shift_std is None:
-                        self.res_shift_std = stds
+                if "STD DEVIATIONS".lower() in line and ":" in line:
+                    if std_target is not None:
+                        setattr(self, std_target, self._stddevs_in_line_allow_fixed(line))
+                        std_target = None
                     continue
 
             # ---- parse inside LIFETIME ----
             if in_lt:
-                if "LIFETIMES (NS)" in line and ":" in line:
+                if "LIFETIMES (NS)".lower() in line and ":" in line:
                     self.lt_lifetime = self._floats_in_line(line)
+                    std_target = "lt_lifetime_std"
                     continue
-                if "INTENSITIES (%)" in line and ":" in line:
+                if "INTENSITIES (%)".lower() in line and ":" in line:
                     self.lt_intensity = self._floats_in_line(line)
+                    std_target = "lt_intensity_std"
                     continue
-                if "STD DEVIATIONS" in line and ":" in line:
-                    stds = self._stddevs_in_line_allow_fixed(line)
-                    if self.lt_lifetime is not None and self.lt_lifetime_std is None:
-                        self.lt_lifetime_std = stds
-                    elif self.lt_intensity is not None and self.lt_intensity_std is None:
-                        # intensity std devs are always numeric in your snippet
-                        self.lt_intensity_std = [x for x in stds if x is not None]  # type: ignore
+                if "STD DEVIATIONS".lower() in line and ":" in line:
+                    if std_target is not None:
+                        setattr(self, std_target, self._stddevs_in_line_allow_fixed(line))
+                        std_target = None
                     continue
 
             # ---- parse BACKGROUND ----
             if in_bg:
-                if "COUNTS/CHANNEL" in line and ":" in line:
+                if "COUNTS/CHANNEL".lower() in line and ":" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.background = float(vals[0])
                     continue
-                if "STD DEVIATION" in line and ":" in line:
+                if "STD DEVIATION".lower() in line and ":" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.background_std = float(vals[0])
@@ -238,14 +260,14 @@ class RFCOutFile:
 
             # ---- parse TIME-ZERO std dev ----
             if in_t0:
-                if "STD DEVIATIONS" in line and ":" in line:
+                if "STD DEVIATIONS".lower() in line and ":" in line:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.time_zero_std = float(vals[0])
                     continue
 
             # ---- total area ----
-            if line.strip().startswith("TOTAL AREA"):
+            if line.strip().startswith("TOTAL AREA".lower()):
                 # "TOTAL AREA   FROM FIT         : 8.82842E+06     FROM TABLE : 7.20363E+06"
                 vals = self._floats_in_line(line)
                 if len(vals) >= 2:
@@ -255,12 +277,78 @@ class RFCOutFile:
 
 
 class PFCOutFile:
+    """Read results from a PALSfit3 POSITRONFIT ``.out`` file.
+
+    Load a file with ``PFCOutFile.read(path)``. Attributes include initial
+    parameters, results before source correction, source corrections, and
+    final fit results. Field definitions and units are listed in
+    :ref:`retrieving-output-files`.
+
+    Passing ``path`` to the constructor sets the file location without reading
+    it. Missing results remain ``None``; initial lifetime, broadening, and
+    constraint lists start empty.
+    """
+
+    __slots__ = (
+        "path",
+        "_raw_lines",
+        "spectrum_path",
+        "success",
+        "timescale",
+        "area",
+        "fit",
+        "res_fwhm",
+        "res_intensity",
+        "res_shift",
+        "init_timezero",
+        "timezero_constraint",
+        "init_lt",
+        "lt_constraint",
+        "init_ln_broadening",
+        "ln_constraint",
+        "no_corr_iterations",
+        "no_corr_converged",
+        "no_corr_chi2",
+        "no_corr_dof",
+        "no_corr_lt",
+        "no_corr_intensity",
+        "no_corr_bg",
+        "no_corr_timezero",
+        "no_corr_total_area_fit",
+        "no_corr_total_area_table",
+        "source_lt",
+        "source_intensity",
+        "source_total",
+        "converged",
+        "iterations",
+        "chi2",
+        "dof",
+        "reduced_chi2",
+        "reduced_chi2_std",
+        "significance",
+        "lt",
+        "lt_std",
+        "ln_broadening",
+        "ln_broadening_std",
+        "intensity",
+        "intensity_std",
+        "mean_lt",
+        "mean_lt_std",
+        "bg",
+        "bg_std",
+        "timezero",
+        "timezero_std",
+        "total_area_fit",
+        "total_area_table",
+    )
+
     def __init__(self, path=None):
         self.path = Path(path) if path else None
         self._raw_lines = []
 
         # Block 2 data (Spectrum)
         self.spectrum_path = None  # TODO
+        self.success = True
         self.timescale = None
         self.area = None
         self.fit = None
@@ -310,6 +398,14 @@ class PFCOutFile:
 
     @classmethod
     def read(cls, file_in):
+        """Load a POSITRONFIT output file and return its parsed results.
+
+        Args:
+            file_in (str or pathlib.Path): Path to the PALSfit3 ``.out`` file.
+
+        Returns:
+            PFCOutFile: A new object containing the available fit results.
+        """
         obj = cls(file_in)
         file_in = Path(file_in)
 
@@ -321,28 +417,26 @@ class PFCOutFile:
     
     # -------- helpers --------
     _float_re = re.compile(r"[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?")
+    _value_re = re.compile(rf"{_float_re.pattern}|\*+")
 
     @classmethod
     def _floats_in_line(cls, s):
-        return [float(x) for x in cls._float_re.findall(s)]
+        return [_output_float(x) for x in cls._value_re.findall(s)]
 
     @classmethod
     def _stddevs_in_line_allow_fixed(cls, s):
         """
-        Returns list containing floats and None for 'FIXED'.
-        Assumes tokens after ':' are either 'FIXED' or numbers.
+        Return numbers, NaN for asterisks, and None for 'FIXED', in order.
         """
         if ":" in s:
             s = s.split(":", 1)[1]
-        toks = s.strip().split()
+        toks = re.findall(rf"FIXED|{cls._value_re.pattern}", s, re.IGNORECASE)
         out = []
         for t in toks:
             if t.upper().startswith("FIXED"):
                 out.append(None)
             else:
-                m = cls._float_re.fullmatch(t)
-                if m:
-                    out.append(float(t))
+                out.append(_output_float(t))
         return out
     
     # -------- parser --------
@@ -360,9 +454,17 @@ class PFCOutFile:
         def has(s, key):  # safe contains
             return key in s
 
-        for raw in lines:
-            line = raw.rstrip("\n").lower()
+        def next_stddevs(i):
+            for raw in lines[i + 1:]:
+                if not raw.strip():
+                    continue
+                if not raw.strip().lower().startswith("std deviation"):
+                    return []
+                return self._stddevs_in_line_allow_fixed(raw)
+            return []
 
+        for i, raw in enumerate(lines):
+            line = raw.rstrip("\n").lower()
             # -------------------------
             # Global / section switches
             # -------------------------
@@ -412,6 +514,10 @@ class PFCOutFile:
             # -------------------------
             # Parse "header-ish" values
             # -------------------------
+
+            if "FIT UNSUCCESSFUL".lower() in line:
+                self.success = False
+
             if has(line, "time scale"):
                 vals = self._floats_in_line(line)
                 self.timescale = float(vals[0])
@@ -419,12 +525,12 @@ class PFCOutFile:
 
             if has(line, "area range") and "starts in ch" in line and "end in ch" in line:
                 vals = self._floats_in_line(line)
-                self.area = [int(vals[0]), int(vals[1])]
+                self.area = [_int_or_nan(vals[0]), _int_or_nan(vals[1])]
                 continue
 
             if has(line, "fit range") and "starts in ch" in line and "ends in ch" in line:
                 vals = self._floats_in_line(line)
-                self.fit = [int(vals[0]), int(vals[1])]
+                self.fit = [_int_or_nan(vals[0]), _int_or_nan(vals[1])]
                 continue
 
 
@@ -471,15 +577,15 @@ class PFCOutFile:
                     self.timezero_constraint = constraint if constraint in ("F", "G") else None
 
                 if line.strip().startswith("lifetimes"):
-                    for match in re.finditer(rf"({self._float_re.pattern})\s*([FG])?", line, re.IGNORECASE):
-                        self.init_lt.append(float(match.group(1)))
+                    for match in re.finditer(rf"({self._value_re.pattern})\s*([FG])?", line, re.IGNORECASE):
+                        self.init_lt.append(_output_float(match.group(1)))
                         constraint = match.group(2)
                         self.lt_constraint.append(constraint.upper() if constraint else None)
                     continue
 
                 if line.strip().startswith("sigma"):
-                    for match in re.finditer(rf"({self._float_re.pattern})\s*([FG])?", line, re.IGNORECASE):
-                        self.init_ln_broadening.append(float(match.group(1)))
+                    for match in re.finditer(rf"({self._value_re.pattern})\s*([FG])?", line, re.IGNORECASE):
+                        self.init_ln_broadening.append(_output_float(match.group(1)))
                         constraint = match.group(2)
                         self.ln_constraint.append(constraint.upper() if constraint else None)
                     continue
@@ -491,7 +597,7 @@ class PFCOutFile:
                 if "convergence" in line and "iterations" in line:
                     vals = self._floats_in_line(line)
                     if vals:
-                        self.no_corr_iterations = int(vals[0])
+                        self.no_corr_iterations = _int_or_nan(vals[0])
                     if "not obtained" in line:
                         self.no_corr_converged = False
                     elif "obtained" in line:
@@ -502,7 +608,7 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
                         self.no_corr_chi2 = float(vals[0])
-                        self.no_corr_dof = int(vals[1])
+                        self.no_corr_dof = _int_or_nan(vals[1])
                     continue
 
                 if "lifetimes" in line:
@@ -566,7 +672,7 @@ class PFCOutFile:
                 if "convergence" in line and "iterations" in line:
                     vals = self._floats_in_line(line)
                     if vals:
-                        self.iterations = int(vals[0])
+                        self.iterations = _int_or_nan(vals[0])
                     if "not obtained" in line:
                         self.converged = False
                     elif "obtained" in line:
@@ -577,7 +683,7 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if len(vals) >= 2:
                         self.chi2 = float(vals[0])
-                        self.dof = int(vals[1])
+                        self.dof = _int_or_nan(vals[1])
                     continue
 
                 if "reduced chi-square" in line:
@@ -598,17 +704,16 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.lt = [float(x) for x in vals]
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
                         self.lt_std = vals
                     continue
 
-                # sigma and sigma stddevs (can be *****)
+                # sigma and sigma stddevs
                 if "sigma" in line:
-                    # if sigma line contains stars, floats_in_line may be empty; treat as None
                     vals = self._floats_in_line(line)
                     self.ln_broadening = [float(x) for x in vals] if vals else None
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
                         self.ln_broadening_std = vals
                     continue
@@ -618,7 +723,7 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.intensity = [float(x) for x in vals]
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
                         self.intensity_std = vals
                     
@@ -629,7 +734,7 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.mean_lt = float(vals[0])
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
                         self.mean_lt_std = vals
                     continue
@@ -639,9 +744,9 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.bg = float(vals[0])
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
-                        self.bg_std = float(vals[0])
+                        self.bg_std = vals[0]
                     continue
 
                 # time-zero + std
@@ -649,9 +754,9 @@ class PFCOutFile:
                     vals = self._floats_in_line(line)
                     if vals:
                         self.timezero = float(vals[0])
-                    vals = self._stddevs_in_line_allow_fixed(line+1)
+                    vals = next_stddevs(i)
                     if vals:
-                        self.timezero_std = float(vals[0])
+                        self.timezero_std = vals[0]
                     continue
 
                 # total area

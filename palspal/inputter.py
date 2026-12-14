@@ -4,16 +4,58 @@ import re
 import subprocess
 from pathlib import Path
 
+
+def _require_external_spectrum(inspec):
+    if inspec is not None and int(float(inspec)) != 0:
+        raise NotImplementedError(
+            "Only separate spectrum files are currently implemented (inspec=0). "
+            "Use spectrum_path to specify an external spectrum file."
+        )
+
+
 class RFCFile:
     """Represents a .rfc file with editable settings.
     """
 
-    RESOLUTION_HEADER_1 = "RESOLUTIONFIT DATA BLOCK 1: OUTPUT OPTIONS"
-    RESOLUTION_HEADER_2 = "RESOLUTIONFIT DATA BLOCK 2: SPECTRUM"
-    RESOLUTION_HEADER_3 = "RESOLUTIONFIT DATA BLOCK 3: CHANNEL RANGES. TIME SCALE. TIME-ZERO."
-    RESOLUTION_HEADER_4 = "RESOLUTIONFIT DATA BLOCK 4: RESOLUTION FUNCTION"
-    RESOLUTION_HEADER_5 = "RESOLUTIONFIT DATA BLOCK 5: LIFETIMES AND INTENSITY CONSTRAINTS"
-    RESOLUTION_HEADER_6 = "RESOLUTIONFIT DATA BLOCK 6: BACKGROUND CONSTRAINTS"
+    __slots__ = (
+        "path",
+        "_raw_lines",
+        "echo",
+        "iteration",
+        "resid_plot",
+        "corr_matrix",
+        "log_normal_fineness",
+        "num_channels",
+        "format",
+        "spectrum_path",
+        "spectrum_label",
+        "inspec",
+        "area",
+        "fit",
+        "timescale",
+        "timezero",
+        "res_components",
+        "res_lt_constraint",
+        "res_fwhm",
+        "res_intensity",
+        "res_shift_constraint",
+        "res_shift",
+        "lt_components",
+        "lt_constraint",
+        "lt",
+        "num_int_constraint",
+        "int_constraint",
+        "bg_constraint",
+        "bg_channels",
+        "bg_fixed",
+    )
+
+    _resolution_header_1 = "RESOLUTIONFIT DATA BLOCK 1: OUTPUT OPTIONS"
+    _resolution_header_2 = "RESOLUTIONFIT DATA BLOCK 2: SPECTRUM"
+    _resolution_header_3 = "RESOLUTIONFIT DATA BLOCK 3: CHANNEL RANGES. TIME SCALE. TIME-ZERO."
+    _resolution_header_4 = "RESOLUTIONFIT DATA BLOCK 4: RESOLUTION FUNCTION"
+    _resolution_header_5 = "RESOLUTIONFIT DATA BLOCK 5: LIFETIMES AND INTENSITY CONSTRAINTS"
+    _resolution_header_6 = "RESOLUTIONFIT DATA BLOCK 6: BACKGROUND CONSTRAINTS"
 
     def __init__(self, path=None):
         self.path = Path(path) if path else None
@@ -36,7 +78,7 @@ class RFCFile:
         self.format = None  # Formatting of spectrum expressed in FORMAT style of FORTRAN
         self.spectrum_path = None  # File path of the spectrum
         self.spectrum_label = None  # Spectrum label (header row in the spectrum)
-        self.inspec = 0  # Whether the spectrum is an intrinsic part of the spectrum (1) or not (0)
+        self.inspec = 0  # 0: external spectrum file; embedded spectra (1) are unsupported
 
         # Block 3 data (CHANNEL RANGES. TIME SCALE. TIME-ZERO)
         self.area = None  # Integer array corresponding to the min and max area channels [area_min, area_max]
@@ -56,8 +98,8 @@ class RFCFile:
         self.lt_components = None  # Number of lifetime components in the material
         self.lt_constraint = None  # Whether components are guessed or fixed (e.g., "GFF")
         self.lt = None  # Lifetimes (ns)
-        self.int_constraint = None # If m=0, relative intensities fixed, if m>0, TODO
-        self.int_constraint_info = None  # TODO
+        self.num_int_constraint = None  # 0: free; >0: fixed intensities; <0: linear constraints
+        self.int_constraint = None  # [[component indices], [values]] or [[coefficients], ...]
 
         # Block 6 data (BACKGROUND CONSTRAINTS)
         self.bg_constraint = None  # 0=No constraint, 1=fit area between channels in self.bg_channels, 2=fit area specified in self.bg_fixed
@@ -107,17 +149,17 @@ class RFCFile:
         header_idx_6 = None
 
         for i, raw in enumerate(self._raw_lines):
-            if self.RESOLUTION_HEADER_1 in raw:
+            if self._resolution_header_1 in raw:
                 header_idx_1 = i
-            elif self.RESOLUTION_HEADER_2 in raw:
+            elif self._resolution_header_2 in raw:
                 header_idx_2 = i
-            elif self.RESOLUTION_HEADER_3 in raw:
+            elif self._resolution_header_3 in raw:
                 header_idx_3 = i
-            elif self.RESOLUTION_HEADER_4 in raw:
+            elif self._resolution_header_4 in raw:
                 header_idx_4 = i
-            elif self.RESOLUTION_HEADER_5 in raw:
+            elif self._resolution_header_5 in raw:
                 header_idx_5 = i
-            elif self.RESOLUTION_HEADER_6 in raw:
+            elif self._resolution_header_6 in raw:
                 header_idx_6 = i
 
         #==========================BLOCK 1============================
@@ -128,7 +170,7 @@ class RFCFile:
         self.resid_plot = int(toks[0][2])
         self.corr_matrix = int(toks[0][3])
 
-        extra = toks[0][4:].strip()
+        extra = toks[0][4:] or (toks[1] if len(toks) > 1 else "")
         self.log_normal_fineness = int(extra) if extra else None
 
         #==========================BLOCK 2============================
@@ -145,6 +187,7 @@ class RFCFile:
         self.spectrum_path = clean_lines[2].strip()
         self.spectrum_label = clean_lines[3].strip()
         self.inspec = clean_lines[4].strip()
+        _require_external_spectrum(self.inspec)
 
         #==========================BLOCK 3============================
         toks = self.tokenize(self._raw_lines[header_idx_3 + 1:header_idx_4])
@@ -190,8 +233,24 @@ class RFCFile:
         for k in range(self.lt_components):
             self.lt.append(float(toks[pos + k]))
         pos += self.lt_components
-        #self.int_constraint = toks[pos + k]
-        #self.int_constraint_info = None # TODO
+
+        self.num_int_constraint = int(toks[pos]) if pos < len(toks) else 0
+        pos += 1
+        self.int_constraint = []
+        if self.num_int_constraint > 0:
+            self.int_constraint.append(
+                [int(toks[pos + k]) for k in range(self.num_int_constraint)]
+            )
+            pos += self.num_int_constraint
+            self.int_constraint.append(
+                [float(toks[pos + k]) for k in range(self.num_int_constraint)]
+            )
+        elif self.num_int_constraint < 0:
+            for _ in range(abs(self.num_int_constraint)):
+                self.int_constraint.append(
+                    [float(toks[pos + k]) for k in range(self.lt_components)]
+                )
+                pos += self.lt_components
 
         #==========================BLOCK 6============================
         toks = self.tokenize(self._raw_lines[header_idx_6 + 1 :])
@@ -213,6 +272,8 @@ class RFCFile:
 
         If no file was loaded, write a blank/default RFC file.
         """
+
+        _require_external_spectrum(self.inspec)
 
         file_out = Path(file_out) if file_out else self.path
         if file_out is None:
@@ -245,7 +306,7 @@ class RFCFile:
         if self._raw_lines:
             start_idx_1 = None
             for i, line in enumerate(self._raw_lines):
-                if self.RESOLUTION_HEADER_1 in line:
+                if self._resolution_header_1 in line:
                     start_idx_1 = i
                     break
 
@@ -279,7 +340,7 @@ class RFCFile:
         lt_components = as_int(self.lt_components, 1)
         lt_constraint = as_str(self.lt_constraint, "X" * lt_components)
         lt = as_list(self.lt, [0.0] * lt_components)
-        int_constraint = as_int(self.int_constraint, 0)
+        num_int_constraint = as_int(self.num_int_constraint, 0)
 
         bg_constraint = as_int(self.bg_constraint, 0)
 
@@ -290,7 +351,7 @@ class RFCFile:
         lt = (lt + [0.0] * lt_components)[:lt_components]
 
         # ========================== BLOCK 1 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_1}\n")
+        new_lines.append(f"{self._resolution_header_1}\n")
 
         flags = f"{echo}{iteration}{resid_plot}{corr_matrix}"
 
@@ -300,18 +361,15 @@ class RFCFile:
             new_lines.append(f"{flags}\n")
 
         # ========================== BLOCK 2 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_2}\n")
+        new_lines.append(f"{self._resolution_header_2}\n")
         new_lines.append(f"{num_channels:>10d}\n")
         new_lines.append(f"{fmt}\n")
         new_lines.append(f"{spectrum_path}\n")
         new_lines.append(f"{spectrum_label}\n")
         new_lines.append(f"{inspec:>2d}\n")
 
-        if inspec == 1:
-            new_lines.append(f"{spectrum_label}\n")
-
         # ========================== BLOCK 3 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_3}\n")
+        new_lines.append(f"{self._resolution_header_3}\n")
         new_lines.append(f"{as_int(area[0], 0):>10d}\n")
         new_lines.append(f"{as_int(area[1], 0):>10d}\n")
         new_lines.append(f"{as_int(fit[0], 0):>10d}\n")
@@ -320,7 +378,7 @@ class RFCFile:
         new_lines.append(f"{timezero:>10.3f}\n")
 
         # ========================== BLOCK 4 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_4}\n")
+        new_lines.append(f"{self._resolution_header_4}\n")
         new_lines.append(f"{res_components:>10d}\n")
         new_lines.append(f"{res_lt_constraint}\n")
         new_lines.append(" ".join(f"{as_float(x):>10.5f}" for x in res_fwhm) + "\n")
@@ -329,20 +387,26 @@ class RFCFile:
         new_lines.append(" ".join(f"{as_float(x):>10.5f}" for x in res_shift) + "\n")
 
         # ========================== BLOCK 5 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_5}\n")
+        new_lines.append(f"{self._resolution_header_5}\n")
         new_lines.append(f"{lt_components:>10d}\n")
         new_lines.append(f"{lt_constraint}\n")
         new_lines.append(" ".join(f"{as_float(x):>10.5f}" for x in lt) + "\n")
-        new_lines.append(f"{int_constraint:>10d}\n")
-
-        if self.int_constraint_info is not None:
-            if isinstance(self.int_constraint_info, (list, tuple)):
-                new_lines.append(" ".join(str(x) for x in self.int_constraint_info) + "\n")
-            else:
-                new_lines.append(f"{self.int_constraint_info}\n")
+        new_lines.append(f"{num_int_constraint:>10d}\n")
+        if num_int_constraint > 0:
+            new_lines.append(" ".join(f"{as_int(x):>10d}" for x in self.int_constraint[0]) + "\n")
+            new_lines.append(" ".join(f"{as_float(x):>10.4f}" for x in self.int_constraint[1]) + "\n")
+        elif num_int_constraint < 0:
+            for j in range(abs(num_int_constraint)):
+                new_lines.append(
+                    "".join(
+                        f"    {as_float(x):.4f}" if as_float(x) >= 0
+                        else f"   {as_float(x):.4f}"
+                        for x in self.int_constraint[j]
+                    ) + "\n"
+                )
 
         # ========================== BLOCK 6 ============================
-        new_lines.append(f"{self.RESOLUTION_HEADER_6}\n")
+        new_lines.append(f"{self._resolution_header_6}\n")
         new_lines.append(f"{bg_constraint:>10d}\n")
 
         if bg_constraint == 1:
@@ -408,14 +472,71 @@ class PFCFile:
     """Represents a .pfc file with editable settings
     """
 
-    POSITRON_HEADER_1 = "POSITRONFIT DATA BLOCK 1: OUTPUT OPTIONS"
-    POSITRON_HEADER_2 = "POSITRONFIT DATA BLOCK 2: SPECTRUM"
-    POSITRON_HEADER_3 = "POSITRONFIT DATA BLOCK 3: CHANNEL RANGES. TIME SCALE. TIME-ZERO."
-    POSITRON_HEADER_4 = "POSITRONFIT DATA BLOCK 4: RESOLUTION FUNCTION"
-    POSITRON_HEADER_5 = "POSITRONFIT DATA BLOCK 5: LIFETIMES AND INTENSITY CONSTRAINTS"
-    POSITRON_HEADER_6 = "POSITRONFIT DATA BLOCK 6: BACKGROUND CONSTRAINTS"
-    POSITRON_HEADER_7 = "POSITRONFIT DATA BLOCK 7: AREA CONSTRAINTS"
-    POSITRON_HEADER_8 = "POSITRONFIT DATA BLOCK 8: SOURCE CORRECTION"
+    __slots__ = (
+        "path",
+        "_raw_lines",
+        "echo",
+        "iteration",
+        "resid_plot",
+        "corr_matrix",
+        "log_normal_fineness",
+        "num_channels",
+        "format",
+        "spectrum_path",
+        "spectrum_label",
+        "inspec",
+        "area",
+        "fit",
+        "timescale",
+        "timezero_constraint",
+        "timezero",
+        "res_components",
+        "res_fwhm",
+        "res_intensity",
+        "res_shift",
+        "lt_components",
+        "lt_constraint",
+        "lt",
+        "ln_constraint",
+        "ln_broadening",
+        "num_int_constraint",
+        "int_constraint",
+        "lt_components_2",
+        "lt_constraint_2",
+        "lt_2",
+        "ln_constraint_2",
+        "ln_broadening_2",
+        "int_constraint_2",
+        "int_constraint_info_2",
+        "bg_constraint",
+        "bg_channels",
+        "bg_fixed",
+        "area_constraint",
+        "area_channels",
+        "area_fixed",
+        "source_components",
+        "source_lt",
+        "source_broadening",
+        "source_int",
+        "source_total",
+        "new_cycle_input",
+        "source_components_2",
+        "source_lt_2",
+        "source_broadening_2",
+        "source_int_2",
+        "source_total_2",
+        "timezero_constraint_2",
+        "timezero_2",
+    )
+
+    _positron_header_1 = "POSITRONFIT DATA BLOCK 1: OUTPUT OPTIONS"
+    _positron_header_2 = "POSITRONFIT DATA BLOCK 2: SPECTRUM"
+    _positron_header_3 = "POSITRONFIT DATA BLOCK 3: CHANNEL RANGES. TIME SCALE. TIME-ZERO."
+    _positron_header_4 = "POSITRONFIT DATA BLOCK 4: RESOLUTION FUNCTION"
+    _positron_header_5 = "POSITRONFIT DATA BLOCK 5: LIFETIMES AND INTENSITY CONSTRAINTS"
+    _positron_header_6 = "POSITRONFIT DATA BLOCK 6: BACKGROUND CONSTRAINTS"
+    _positron_header_7 = "POSITRONFIT DATA BLOCK 7: AREA CONSTRAINTS"
+    _positron_header_8 = "POSITRONFIT DATA BLOCK 8: SOURCE CORRECTION"
 
     def __init__(self, path=None):
         self.path = Path(path) if path else None
@@ -438,7 +559,7 @@ class PFCFile:
         self.format = None  # Formatting of spectrum expressed in FORMAT style of FORTRAN
         self.spectrum_path = None  # File path of the spectrum
         self.spectrum_label = None  # Spectrum label (header row in the spectrum)
-        self.inspec = None  # Whether the spectrum is an intrinsic part of the spectrum (1) or not (0)
+        self.inspec = None  # 0: external spectrum file; embedded spectra (1) are unsupported
 
         # Block 3 data (CHANNEL RANGES. TIME SCALE. TIME-ZERO)
         self.area = None  # Integer array corresponding to the min and max area channels [area_min, area_max]
@@ -466,8 +587,8 @@ class PFCFile:
         self.lt_2 = None  # Lifetimes (ns)
         self.ln_constraint_2 = None  # Whether log-normal components are guessed or fixed (e.g., "GFF")
         self.ln_broadening_2 = None  # (ns)
-        self.int_constraint_2 = None # If m=0, relative intensities fixed, if m>0, TODO
-        self.int_constraint_info_2 = None  # TODO
+        self.int_constraint_2 = None  # 0: free; >0: fixed intensities; <0: linear constraints
+        self.int_constraint_info_2 = None  # Raw intensity records, separated by newlines
 
         # Block 6 data (BACKGROUND CONSTRAINTS)
         self.bg_constraint = None  # 0=No constraint, 1=fit area between channels in self.bg_channels, 2=fit background specified in self.bg_fixed
@@ -536,21 +657,21 @@ class PFCFile:
         header_idx_7 = None
         header_idx_8 = None
         for i, raw in enumerate(self._raw_lines):
-            if self.POSITRON_HEADER_1 in raw:
+            if self._positron_header_1 in raw:
                 header_idx_1 = i
-            elif self.POSITRON_HEADER_2 in raw:
+            elif self._positron_header_2 in raw:
                 header_idx_2 = i
-            elif self.POSITRON_HEADER_3 in raw:
+            elif self._positron_header_3 in raw:
                 header_idx_3 = i
-            elif self.POSITRON_HEADER_4 in raw:
+            elif self._positron_header_4 in raw:
                 header_idx_4 = i
-            elif self.POSITRON_HEADER_5 in raw:
+            elif self._positron_header_5 in raw:
                 header_idx_5 = i
-            elif self.POSITRON_HEADER_6 in raw:
+            elif self._positron_header_6 in raw:
                 header_idx_6 = i
-            elif self.POSITRON_HEADER_7 in raw:
+            elif self._positron_header_7 in raw:
                 header_idx_7 = i
-            elif self.POSITRON_HEADER_8 in raw:
+            elif self._positron_header_8 in raw:
                 header_idx_8 = i
 
         #==========================BLOCK 1============================
@@ -561,7 +682,7 @@ class PFCFile:
         self.resid_plot = int(toks[0][2])
         self.corr_matrix = int(toks[0][3])
 
-        extra = toks[0][4:].strip()
+        extra = toks[0][4:] or (toks[1] if len(toks) > 1 else "")
         self.log_normal_fineness = int(extra) if extra else None
 
         #==========================BLOCK 2============================
@@ -578,6 +699,7 @@ class PFCFile:
         self.spectrum_path = clean_lines[2].strip()
         self.spectrum_label = clean_lines[3].strip()
         self.inspec = clean_lines[4].strip()
+        _require_external_spectrum(self.inspec)
 
         #==========================BLOCK 3============================
         toks = self.tokenize(self._raw_lines[header_idx_3 + 1:header_idx_4])
@@ -629,7 +751,9 @@ class PFCFile:
             self.ln_broadening.append(float(toks[pos + k]))
 
         pos += self.lt_components
-        if pos < header_idx_6:
+        self.num_int_constraint = 0
+        self.int_constraint = []
+        if pos < len(toks):
             self.num_int_constraint = int(toks[pos])
 
             pos += 1
@@ -645,16 +769,54 @@ class PFCFile:
                 for k in range(self.num_int_constraint):
                     int_val.append(float(toks[pos + k]))
                 self.int_constraint.append(int_val)
+                pos += self.num_int_constraint
 
             elif self.num_int_constraint < 0:
                 for _ in range(abs(self.num_int_constraint)):
                     lin_combo = []
                     for k in range(self.lt_components):
-                        lin_combo(float(toks[pos + k]))
+                        lin_combo.append(float(toks[pos + k]))
                     pos += self.lt_components
                     self.int_constraint.append(lin_combo)
 
-            # TODO: figure out potential second iter needed
+        self.lt_components_2 = None
+        self.lt_constraint_2 = None
+        self.lt_2 = None
+        self.ln_constraint_2 = None
+        self.ln_broadening_2 = None
+        self.int_constraint_2 = None
+        self.int_constraint_info_2 = None
+        if pos < len(toks):
+            self.lt_components_2 = int(float(toks[pos]))
+            self.lt_constraint_2 = toks[pos + 1]
+            pos += 2
+            self.lt_2 = [float(toks[pos + k]) for k in range(self.lt_components_2)]
+            pos += self.lt_components_2
+            self.ln_constraint_2 = toks[pos]
+            pos += 1
+            self.ln_broadening_2 = [
+                float(toks[pos + k]) for k in range(self.lt_components_2)
+            ]
+            pos += self.lt_components_2
+
+            if pos < len(toks):
+                self.int_constraint_2 = int(toks[pos])
+                pos += 1
+                records = []
+                if self.int_constraint_2 > 0:
+                    for _ in range(2):
+                        records.append(
+                            " ".join(toks[pos + k] for k in range(self.int_constraint_2))
+                        )
+                        pos += self.int_constraint_2
+                elif self.int_constraint_2 < 0:
+                    for _ in range(abs(self.int_constraint_2)):
+                        records.append(
+                            " ".join(toks[pos + k] for k in range(self.lt_components_2))
+                        )
+                        pos += self.lt_components_2
+                if records:
+                    self.int_constraint_info_2 = "\n".join(records)
 
         #==========================BLOCK 6============================
         toks = self.tokenize(self._raw_lines[header_idx_6 + 1 :header_idx_7])
@@ -669,12 +831,14 @@ class PFCFile:
         #==========================BLOCK 7============================
         toks = self.tokenize(self._raw_lines[header_idx_7 + 1 :header_idx_8])
 
-        self.area_constraint = toks[0]
+        self.area_constraint = int(float(toks[0]))
+        self.area_channels = None
+        self.area_fixed = None
 
         if self.area_constraint == 1:
-            self.area_channels = [toks[1], toks[2]]
+            self.area_channels = [int(float(toks[1])), int(float(toks[2]))]
         elif self.area_constraint == 2:
-            self.area_fixed = toks[1]
+            self.area_fixed = float(toks[1])
 
         #==========================BLOCK 8============================
         toks = self.tokenize(self._raw_lines[header_idx_8 + 1 :])
@@ -736,6 +900,8 @@ class PFCFile:
         If no file was loaded, write a blank/default PFC file.
         """
 
+        _require_external_spectrum(self.inspec)
+
         file_out = Path(file_out) if file_out else self.path
         if file_out is None:
             raise ValueError("No output file specified and self.path is None.")
@@ -767,7 +933,7 @@ class PFCFile:
         if self._raw_lines:
             start_idx_1 = None
             for i, line in enumerate(self._raw_lines):
-                if self.POSITRON_HEADER_1 in line:
+                if self._positron_header_1 in line:
                     start_idx_1 = i
                     break
 
@@ -832,7 +998,7 @@ class PFCFile:
         source_int = (source_int + [0.0] * source_components)[:source_components]
 
         # ========================== BLOCK 1 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_1}\n")
+        new_lines.append(f"{self._positron_header_1}\n")
 
         flags = f"{echo}{iteration}{resid_plot}{corr_matrix}"
 
@@ -842,18 +1008,15 @@ class PFCFile:
             new_lines.append(f"{flags}\n")
 
         # ========================== BLOCK 2 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_2}\n")
+        new_lines.append(f"{self._positron_header_2}\n")
         new_lines.append(f"{num_channels:>10d}\n")
         new_lines.append(f"{fmt}\n")
         new_lines.append(f"{spectrum_path}\n")
         new_lines.append(f"{spectrum_label}\n")
         new_lines.append(f"{inspec:>2d}\n")
 
-        if inspec == 1:
-            new_lines.append(f"{spectrum_label}\n")
-
         # ========================== BLOCK 3 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_3}\n")
+        new_lines.append(f"{self._positron_header_3}\n")
         new_lines.append(f"{as_int(area[0], 0):>10d}\n")
         new_lines.append(f"{as_int(area[1], 0):>10d}\n")
         new_lines.append(f"{as_int(fit[0], 0):>10d}\n")
@@ -863,14 +1026,14 @@ class PFCFile:
         new_lines.append(f"{timezero:>10.3f}\n")
 
         # ========================== BLOCK 4 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_4}\n")
+        new_lines.append(f"{self._positron_header_4}\n")
         new_lines.append(f"{res_components:>10d}\n")
         new_lines.append("".join(f"{as_float(x):>10.5f}" for x in res_fwhm) + "\n")
         new_lines.append("".join(f"{as_float(x):>10.3f}" for x in res_intensity) + "\n")
         new_lines.append("".join(f"{as_float(x):>10.5f}" for x in res_shift) + "\n")
 
         # ========================== BLOCK 5 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_5}\n")
+        new_lines.append(f"{self._positron_header_5}\n")
         new_lines.append(f"{lt_components:>10d}\n")
         new_lines.append(f"{lt_constraint}\n")
         new_lines.append("".join(f"{as_float(x):>10.4f}" for x in lt) + "\n")
@@ -924,7 +1087,7 @@ class PFCFile:
                         new_lines.append(f"{self.int_constraint_info_2}\n")
 
         # ========================== BLOCK 6 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_6}\n")
+        new_lines.append(f"{self._positron_header_6}\n")
         new_lines.append(f"{bg_constraint:>10d}\n")
 
         if bg_constraint == 1:
@@ -936,7 +1099,7 @@ class PFCFile:
             new_lines.append(f"{as_float(self.bg_fixed, 0.0):>11.5f}\n")
 
         # ========================== BLOCK 7 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_7}\n")
+        new_lines.append(f"{self._positron_header_7}\n")
         new_lines.append(f"{area_constraint:>10d}\n")
 
         if area_constraint == 1:
@@ -948,7 +1111,7 @@ class PFCFile:
             new_lines.append(f"{as_float(self.area_fixed, 0.0):>10.5f}\n")
 
         # ========================== BLOCK 8 ============================
-        new_lines.append(f"{self.POSITRON_HEADER_8}\n")
+        new_lines.append(f"{self._positron_header_8}\n")
         new_lines.append(f"{source_components:>10d}\n")
 
         if source_components > 0:
@@ -1049,4 +1212,9 @@ class PFCFile:
         if not produced.exists():
             raise RuntimeError(f"Output file not created: {produced}")
 
-        return produced
+        destination = out_file.resolve()
+        if produced.resolve() != destination:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            produced.replace(destination)
+
+        return destination
